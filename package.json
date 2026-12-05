@@ -36,7 +36,7 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.0",
-    "@redocly/cli": "2.82.0",
+    "@redocly/cli": "2.84.0",
     "@types/node": "^26.6.11",
     "fallow": "3.45.0",
     "typescript": "7.0.2",
