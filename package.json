@@ -32,7 +32,7 @@
     "check:migrations": "wrangler d1 migrations apply keiko-dojo-local --local --persist-to .wrangler/migrations-check && wrangler d1 migrations list keiko-dojo-local --local --persist-to .wrangler/migrations-check"
   },
   "dependencies": {
-    "jose": "6.2.18"
+    "jose": "6.2.19"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.1",
