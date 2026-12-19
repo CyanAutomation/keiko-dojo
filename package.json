@@ -35,12 +35,12 @@
     "jose": "6.3.1"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.3",
-    "@redocly/cli": "2.87.0",
-    "@types/node": "^26.6.11",
-    "fallow": "3.53.0",
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@redocly/cli": "2.91.0",
+    "@types/node": "^26.6.12",
+    "fallow": "3.57.0",
     "typescript": "7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "4.171.0"
+    "wrangler": "4.173.1"
   }
 }
