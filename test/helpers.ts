@@ -11,6 +11,7 @@ export type TestTokenOptions = {
   issuedAtOffsetSeconds?: number;
   subject?: string;
   appUserId?: string;
+  issuer?: string;
 };
 
 export async function createTestAuthKeys(): Promise<{ privateKey: CryptoKey; publicJwk: JWK }> {
@@ -41,7 +42,7 @@ export async function createTestToken(
   })
     .setProtectedHeader({ alg: 'EdDSA', kid: testAuthKeyId })
     .setSubject(options.subject ?? userId)
-    .setIssuer(testAuthIssuer)
+  .setIssuer(options.issuer ?? testAuthIssuer)
     .setAudience(options.aud ?? testAuthAudience)
     .setIssuedAt(issuedAt)
     .setExpirationTime(options.expired ? now - 300 : issuedAt + 300)
