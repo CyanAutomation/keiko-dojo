@@ -53,6 +53,13 @@ const testSession = {
     expect(excessiveClockSkew.status).toBe(401);
   });
 
+  it('rejects a different issuer even when the signing key and canonical subject match', async () => {
+    const response = await call('/v1/sessions?limit=1', 'synthetic-pilot', {}, {
+      issuer: 'https://matport.example.test', scope: 'sessions:read',
+    });
+    expect(response.status).toBe(401);
+  });
+
   it('applies configured rate limits after verification using the verified user key', async () => {
     const limit = vi.fn(async (_input: { key: string }) => ({ success: false }));
     const rateLimitedToken = await tokenFor('rate-limited-user', { scope: 'sessions:read' });
