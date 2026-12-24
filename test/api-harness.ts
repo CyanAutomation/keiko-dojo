@@ -8,6 +8,8 @@ import {
   createTestToken,
   testAuthAudience,
   testAuthIssuer,
+  testAuthPilotIssuer,
+  testAuthPilotJwksUrl,
   type TestTokenOptions,
 } from './helpers';
 
@@ -38,7 +40,9 @@ export function createApiHarness() {
     publicJwk = keys.publicJwk;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
-      if (url.href === jwksUrl) return Response.json({ keys: [publicJwk] });
+      if (url.href === jwksUrl || url.href === testAuthPilotJwksUrl) {
+        return Response.json({ keys: [publicJwk] });
+      }
       if (url.href === `${issuer}/jwks-failure`) return new Response('not found', { status: 404 });
       if (url.href === `${issuer}/jwks-network-failure`) throw new TypeError('fetch failed');
       throw new Error(`Unexpected fetch: ${url.href}`);

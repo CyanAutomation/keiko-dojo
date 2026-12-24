@@ -3,7 +3,12 @@ import { expect, it, vi } from 'vitest';
 import { authenticateRequest } from '../src/auth/bearer-auth';
 import worker from '../src/index';
 import { processGitHubSessionSyncMessage } from '../src/http/github-sync';
-import { credentialBearingVideoUrl } from './helpers';
+import {
+  credentialBearingVideoUrl,
+  testAuthPilotCanonicalId,
+  testAuthPilotIssuer,
+  testAuthPilotJwksUrl,
+} from './helpers';
 import { createApiHarness, fetchWorker } from './api-harness';
 import { waitForTrackedExecutionContexts } from './execution-contexts';
 
@@ -60,6 +65,103 @@ const testSession = {
     expect(response.status).toBe(401);
   });
 
+  it('rejects an unlisted issuer even when its key and canonical subject match', async () => {
+    const response = await call('/v1/sessions?limit=1', testAuthPilotCanonicalId, {}, {
+      issuer: 'https://unlisted.example.test', scope: 'sessions:read',
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it('accepts the exact MatPort issuer and JWKS pair only for the enrolled read-only subject', async () => {
+    const pilotEnv = {
+      AUTH_JWKS_URL: testEnv.AUTH_JWKS_URL,
+      AUTH_ISSUER: testEnv.AUTH_ISSUER,
+      AUTH_AUDIENCE: testEnv.AUTH_AUDIENCE,
+      ENVIRONMENT: testEnv.ENVIRONMENT,
+      AUTH_PILOT_ISSUER: testAuthPilotIssuer,
+      AUTH_PILOT_JWKS_URL: testAuthPilotJwksUrl,
+      AUTH_PILOT_CANONICAL_ID: testAuthPilotCanonicalId,
+    } as unknown as Env & {
+      AUTH_PILOT_ISSUER: string;
+      AUTH_PILOT_JWKS_URL: string;
+      AUTH_PILOT_CANONICAL_ID: string;
+    };
+    const requestFor = async (userId: string, options: Parameters<typeof tokenFor>[1] = {}) => {
+      const token = await tokenFor(userId, { issuer: testAuthPilotIssuer, ...options });
+      return new Request('https://keiko.example.test/v1/sessions?limit=1', {
+        headers: { authorization: `Bearer ${token}` },
+      });
+    };
+
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { scope: 'sessions:read' }),
+      pilotEnv,
+      'sessions:read',
+    )).resolves.toEqual({ userId: testAuthPilotCanonicalId });
+
+    await expect(authenticateRequest(
+      await requestFor('other-synthetic-user', { scope: 'sessions:read' }),
+      pilotEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { scope: 'sessions:read sessions:write' }),
+      pilotEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { aud: 'matmetrics-api', scope: 'sessions:read' }),
+      pilotEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { aud: null, scope: 'sessions:read' }),
+      pilotEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { aud: ['keiko-dojo-api', 'other'], scope: 'sessions:read' }),
+      pilotEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { scope: 'sessions:write' }),
+      pilotEnv,
+      'sessions:write',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+    await expect(authenticateRequest(
+      await requestFor(testAuthPilotCanonicalId, { issuer, scope: 'sessions:read' }),
+      pilotEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unauthorized' });
+  });
+
+  it('fails closed when the MatPort issuer and JWKS are not one exact pair', async () => {
+    const wrongPairEnv = {
+      AUTH_JWKS_URL: testEnv.AUTH_JWKS_URL,
+      AUTH_ISSUER: testEnv.AUTH_ISSUER,
+      AUTH_AUDIENCE: testEnv.AUTH_AUDIENCE,
+      ENVIRONMENT: testEnv.ENVIRONMENT,
+      AUTH_PILOT_ISSUER: testAuthPilotIssuer,
+      AUTH_PILOT_JWKS_URL: 'https://other.example.test/api/auth/jwks',
+      AUTH_PILOT_CANONICAL_ID: testAuthPilotCanonicalId,
+    } as unknown as Env & {
+      AUTH_PILOT_ISSUER: string;
+      AUTH_PILOT_JWKS_URL: string;
+      AUTH_PILOT_CANONICAL_ID: string;
+    };
+    const token = await tokenFor(testAuthPilotCanonicalId, {
+      issuer: testAuthPilotIssuer,
+      scope: 'sessions:read',
+    });
+    await expect(authenticateRequest(
+      new Request('https://keiko.example.test/v1/sessions?limit=1', {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      wrongPairEnv,
+      'sessions:read',
+    )).rejects.toMatchObject({ kind: 'unavailable' });
+  });
   it('applies configured rate limits after verification using the verified user key', async () => {
     const limit = vi.fn(async (_input: { key: string }) => ({ success: false }));
     const rateLimitedToken = await tokenFor('rate-limited-user', { scope: 'sessions:read' });

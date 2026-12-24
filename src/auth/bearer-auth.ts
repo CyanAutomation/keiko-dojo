@@ -1,4 +1,5 @@
 import {
+  decodeJwt,
   createRemoteJWKSet,
   customFetch,
   errors,
@@ -7,15 +8,15 @@ import {
   type RemoteJWKSetOptions,
 } from 'jose';
 
-export type RequiredScope =
+type RequiredScope =
   | 'sessions:read'
   | 'sessions:write'
   | 'backups:read'
   | 'backups:write'
   | 'github:read'
   | 'github:write';
-export type AuthenticatedUser = { userId: string };
-export type AuthFailureKind = 'unauthorized' | 'forbidden' | 'unavailable' | 'rate_limited';
+type AuthenticatedUser = { userId: string };
+type AuthFailureKind = 'unauthorized' | 'forbidden' | 'unavailable' | 'rate_limited';
 
 export class AuthFailure extends Error {
   constructor(readonly kind: AuthFailureKind, message: string) {
@@ -24,8 +25,22 @@ export class AuthFailure extends Error {
   }
 }
 
-let cachedJwksUrl = '';
-let cachedJwks: ReturnType<typeof createRemoteJWKSet> | null = null;
+const cachedJwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+type IssuerPolicy = {
+  issuer: string;
+  jwksUrl: string;
+  audience: string;
+  kind: 'legacy' | 'pilot';
+  canonicalId?: string;
+};
+
+type AuthConfiguration = Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE'> & {
+  ENVIRONMENT?: string;
+  AUTH_PILOT_ISSUER?: string;
+  AUTH_PILOT_JWKS_URL?: string;
+  AUTH_PILOT_CANONICAL_ID?: string;
+};
 
 class JwksFetchFailure extends Error {
   constructor() {
@@ -43,7 +58,8 @@ function readRequiredConfig(value: string | undefined): string {
 }
 
 function remoteJwks(urlText: string) {
-  if (cachedJwks && cachedJwksUrl === urlText) return cachedJwks;
+  const existing = cachedJwks.get(urlText);
+  if (existing) return existing;
 
   let url: URL;
   try {
@@ -68,9 +84,9 @@ function remoteJwks(urlText: string) {
       }
     },
   };
-  cachedJwks = createRemoteJWKSet(url, options);
-  cachedJwksUrl = urlText;
-  return cachedJwks;
+  const remote = createRemoteJWKSet(url, options);
+  cachedJwks.set(urlText, remote);
+  return remote;
 }
 
 function isJwksUnavailable(error: unknown): boolean {
@@ -110,31 +126,165 @@ function hasRequiredScope(payload: JWTPayload, requiredScope: RequiredScope): bo
   return scopes.has(requiredScope);
 }
 
-function validatePayload(
-  payload: JWTPayload,
-  requiredScope: RequiredScope
-): AuthenticatedUser {
-  if (!hasValidIdentity(payload) || !hasValidLifetime(payload)) {
+function hasExactAudience(payload: JWTPayload, expected: string): boolean {
+  return typeof payload.aud === 'string'
+    ? payload.aud === expected
+    : Array.isArray(payload.aud) && payload.aud.length === 1 && payload.aud[0] === expected;
+}
+
+function exactIssuerOrigin(value: string, environment: string | undefined): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === value && isAllowedIssuerProtocol(url, environment) && isCleanRootUrl(url);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedIssuerProtocol(url: URL, environment: string | undefined): boolean {
+  if (url.protocol === 'https:') return true;
+  return environment === 'local' && url.protocol === 'http:' && isLoopbackHost(url.hostname);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1';
+}
+
+function isCleanRootUrl(url: URL): boolean {
+  return !url.username && !url.password && !url.search && !url.hash &&
+    (url.pathname === '/' || url.pathname === '');
+}
+
+function pilotPolicy(env: AuthConfiguration): IssuerPolicy | null {
+  const issuer = env.AUTH_PILOT_ISSUER?.trim();
+  const jwksUrl = env.AUTH_PILOT_JWKS_URL?.trim();
+  const canonicalId = env.AUTH_PILOT_CANONICAL_ID?.trim();
+  if (!hasPilotSetting(issuer, jwksUrl, canonicalId)) return null;
+  if (!issuer || !jwksUrl || !canonicalId) {
+    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+  }
+  if (!isValidPilotPolicy(issuer, jwksUrl, canonicalId, env.ENVIRONMENT)) {
+    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+  }
+  return { issuer, jwksUrl, audience: 'keiko-dojo-api', kind: 'pilot', canonicalId };
+}
+
+function hasPilotSetting(issuer: string | undefined, jwksUrl: string | undefined, canonicalId: string | undefined): boolean {
+  return Boolean(issuer || jwksUrl || canonicalId);
+}
+
+function isValidPilotPolicy(
+  issuer: string,
+  jwksUrl: string,
+  canonicalId: string,
+  environment: string | undefined,
+): boolean {
+  return exactIssuerOrigin(issuer, environment) && isCanonicalId(canonicalId) &&
+    isPilotJwksUrl(jwksUrl, issuer, environment);
+}
+
+function isCanonicalId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,255}$/.test(value);
+}
+
+function isPilotJwksUrl(value: string, issuer: string, environment: string | undefined): boolean {
+  let jwks: URL;
+  try {
+    jwks = new URL(value);
+  } catch {
+    return false;
+  }
+  return jwks.origin === issuer && jwks.pathname === '/api/auth/jwks' &&
+    isAllowedIssuerProtocol(jwks, environment) && !jwks.search && !jwks.hash && !jwks.username && !jwks.password;
+}
+
+function issuerPolicy(token: string, env: AuthConfiguration): IssuerPolicy {
+  const legacy: IssuerPolicy = {
+    issuer: readRequiredConfig(env.AUTH_ISSUER),
+    jwksUrl: readRequiredConfig(env.AUTH_JWKS_URL),
+    audience: readRequiredConfig(env.AUTH_AUDIENCE),
+    kind: 'legacy',
+  };
+  if (legacy.audience !== 'keiko-dojo-api') {
+    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+  }
+  let tokenIssuer: unknown;
+  try {
+    tokenIssuer = decodeJwt(token).iss;
+  } catch {
     throw new AuthFailure('unauthorized', 'Invalid access token');
   }
-  if (typeof payload.scope !== 'string') {
+  const pilot = pilotPolicy(env);
+  if (typeof tokenIssuer !== 'string') {
+    throw new AuthFailure('unauthorized', 'Invalid access token');
+  }
+  if (tokenIssuer === legacy.issuer) return legacy;
+  if (pilot && tokenIssuer === pilot.issuer && pilot.issuer !== legacy.issuer) return pilot;
+  throw new AuthFailure('unauthorized', 'Invalid access token');
+}
+
+function validatePayload(
+  payload: JWTPayload,
+  requiredScope: RequiredScope,
+  policy: IssuerPolicy,
+  pilotCanonicalId?: string,
+): AuthenticatedUser {
+  if (!hasValidBasePayload(payload, policy)) {
     throw new AuthFailure('unauthorized', 'Invalid access token');
   }
   if (!hasRequiredScope(payload, requiredScope)) {
     throw new AuthFailure('forbidden', 'The token does not grant this operation');
   }
 
+  validatePolicySubject(payload, requiredScope, policy, pilotCanonicalId);
+
   return { userId: payload.sub };
+}
+
+function hasValidBasePayload(
+  payload: JWTPayload,
+  policy: IssuerPolicy,
+): payload is JWTPayload & { sub: string; appUserId: string } {
+  return hasValidIdentity(payload) && hasValidLifetime(payload) &&
+    hasExactAudience(payload, policy.audience) && typeof payload.scope === 'string';
+}
+
+function validatePolicySubject(
+  payload: JWTPayload,
+  requiredScope: RequiredScope,
+  policy: IssuerPolicy,
+  pilotCanonicalId?: string,
+): void {
+  if (policy.kind === 'pilot' && !isPilotReadToken(payload, requiredScope, policy)) {
+    throw new AuthFailure('unauthorized', 'Invalid access token');
+  }
+  if (policy.kind === 'legacy' && pilotCanonicalId === payload.sub) {
+    throw new AuthFailure('unauthorized', 'Invalid access token');
+  }
+}
+
+function isPilotReadToken(
+  payload: JWTPayload,
+  requiredScope: RequiredScope,
+  policy: IssuerPolicy,
+): boolean {
+  return requiredScope === 'sessions:read' && payload.sub === policy.canonicalId &&
+    payload.scope === 'sessions:read';
 }
 
 export async function authenticateRequest(
   request: Request,
-  env: Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE' | 'SESSION_READ_LIMITER' | 'SESSION_WRITE_LIMITER' | 'BACKUP_WRITE_LIMITER' | 'ENVIRONMENT'>,
+  env: Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE' | 'SESSION_READ_LIMITER' | 'SESSION_WRITE_LIMITER' | 'BACKUP_WRITE_LIMITER' | 'ENVIRONMENT'> & {
+    AUTH_PILOT_ISSUER?: string;
+    AUTH_PILOT_JWKS_URL?: string;
+    AUTH_PILOT_CANONICAL_ID?: string;
+  },
   requiredScope: RequiredScope
 ): Promise<AuthenticatedUser> {
   const token = readBearerToken(request);
-  const payload = await verifyAccessToken(token, env);
-  const principal = validatePayload(payload, requiredScope);
+  const policy = issuerPolicy(token, env);
+  const payload = await verifyAccessToken(token, policy);
+  const principal = validatePayload(payload, requiredScope, policy, env.AUTH_PILOT_CANONICAL_ID);
   if (isLocalEnvironment(env.ENVIRONMENT)) return principal;
   await enforceRateLimit(principal.userId, limiterForScope(requiredScope, env));
   return principal;
@@ -151,16 +301,13 @@ function readBearerToken(request: Request): string {
 
 async function verifyAccessToken(
   token: string,
-  env: Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE'>
+  policy: IssuerPolicy,
 ): Promise<JWTPayload> {
-  const jwksUrl = readRequiredConfig(env.AUTH_JWKS_URL);
-  const issuer = readRequiredConfig(env.AUTH_ISSUER);
-  const audience = readRequiredConfig(env.AUTH_AUDIENCE);
   try {
-    const verified = await jwtVerify(token, remoteJwks(jwksUrl), {
+    const verified = await jwtVerify(token, remoteJwks(policy.jwksUrl), {
       algorithms: ['EdDSA'],
-      issuer,
-      audience,
+      issuer: policy.issuer,
+      audience: policy.audience,
       maxTokenAge: '5m',
       clockTolerance: 5,
     });
