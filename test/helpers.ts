@@ -2,10 +2,13 @@ import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 
 export const testAuthIssuer = 'https://auth.example.test';
 export const testAuthAudience = 'keiko-dojo-api';
+export const testAuthPilotIssuer = 'https://matport.example.test';
+export const testAuthPilotJwksUrl = `${testAuthPilotIssuer}/api/auth/jwks`;
+export const testAuthPilotCanonicalId = 'synthetic-pilot';
 const testAuthKeyId = 'keiko-test-key';
 
 export type TestTokenOptions = {
-  aud?: string;
+  aud?: string | string[] | null;
   scope?: string;
   expired?: boolean;
   issuedAtOffsetSeconds?: number;
@@ -36,14 +39,15 @@ export async function createTestToken(
   const issuedAt = options.expired
     ? now - 600
     : now + (options.issuedAtOffsetSeconds ?? 0);
-  return new SignJWT({
+  const jwt = new SignJWT({
     appUserId: options.appUserId ?? userId,
     scope: options.scope ?? 'sessions:read sessions:write',
   })
     .setProtectedHeader({ alg: 'EdDSA', kid: testAuthKeyId })
     .setSubject(options.subject ?? userId)
-  .setIssuer(options.issuer ?? testAuthIssuer)
-    .setAudience(options.aud ?? testAuthAudience)
+    .setIssuer(options.issuer ?? testAuthIssuer);
+  if (options.aud !== null) jwt.setAudience(options.aud ?? testAuthAudience);
+  return jwt
     .setIssuedAt(issuedAt)
     .setExpirationTime(options.expired ? now - 300 : issuedAt + 300)
     .sign(privateKey);
