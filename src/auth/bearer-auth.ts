@@ -7,6 +7,7 @@ import {
   type JWTPayload,
   type RemoteJWKSetOptions,
 } from 'jose';
+import { rehearsalJwksFetch, type RehearsalAccess } from './rehearsal-access';
 
 type RequiredScope =
   | 'sessions:read'
@@ -25,7 +26,7 @@ export class AuthFailure extends Error {
   }
 }
 
-const cachedJwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+const cachedJwks = new WeakMap<object, Map<string, ReturnType<typeof createRemoteJWKSet>>>();
 
 type IssuerPolicy = {
   issuer: string;
@@ -35,7 +36,7 @@ type IssuerPolicy = {
   canonicalId?: string;
 };
 
-type AuthConfiguration = Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE'> & {
+type AuthConfiguration = Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE'> & RehearsalAccess & {
   ENVIRONMENT?: string;
   AUTH_PILOT_ISSUER?: string;
   AUTH_PILOT_JWKS_URL?: string;
@@ -57,8 +58,13 @@ function readRequiredConfig(value: string | undefined): string {
   return normalized;
 }
 
-function remoteJwks(urlText: string) {
-  const existing = cachedJwks.get(urlText);
+function remoteJwks(urlText: string, env: AuthConfiguration) {
+  let cache = cachedJwks.get(env);
+  if (!cache) {
+    cache = new Map();
+    cachedJwks.set(env, cache);
+  }
+  const existing = cache.get(urlText);
   if (existing) return existing;
 
   let url: URL;
@@ -78,14 +84,14 @@ function remoteJwks(urlText: string) {
     timeoutDuration: 5000,
     [customFetch]: async (url, requestOptions) => {
       try {
-        return await fetch(url, requestOptions);
+        return await rehearsalJwksFetch(url, requestOptions, env);
       } catch {
         throw new JwksFetchFailure();
       }
     },
   };
   const remote = createRemoteJWKSet(url, options);
-  cachedJwks.set(urlText, remote);
+  cache.set(urlText, remote);
   return remote;
 }
 
@@ -274,7 +280,7 @@ function isPilotReadToken(
 
 export async function authenticateRequest(
   request: Request,
-  env: Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE' | 'SESSION_READ_LIMITER' | 'SESSION_WRITE_LIMITER' | 'BACKUP_WRITE_LIMITER' | 'ENVIRONMENT'> & {
+  env: Pick<Env, 'AUTH_JWKS_URL' | 'AUTH_ISSUER' | 'AUTH_AUDIENCE' | 'SESSION_READ_LIMITER' | 'SESSION_WRITE_LIMITER' | 'BACKUP_WRITE_LIMITER' | 'ENVIRONMENT'> & RehearsalAccess & {
     AUTH_PILOT_ISSUER?: string;
     AUTH_PILOT_JWKS_URL?: string;
     AUTH_PILOT_CANONICAL_ID?: string;
@@ -283,7 +289,7 @@ export async function authenticateRequest(
 ): Promise<AuthenticatedUser> {
   const token = readBearerToken(request);
   const policy = issuerPolicy(token, env);
-  const payload = await verifyAccessToken(token, policy);
+  const payload = await verifyAccessToken(token, policy, env);
   const principal = validatePayload(payload, requiredScope, policy, env.AUTH_PILOT_CANONICAL_ID);
   if (isLocalEnvironment(env.ENVIRONMENT)) return principal;
   await enforceRateLimit(principal.userId, limiterForScope(requiredScope, env));
@@ -302,9 +308,10 @@ function readBearerToken(request: Request): string {
 async function verifyAccessToken(
   token: string,
   policy: IssuerPolicy,
+  env: AuthConfiguration,
 ): Promise<JWTPayload> {
   try {
-    const verified = await jwtVerify(token, remoteJwks(policy.jwksUrl), {
+    const verified = await jwtVerify(token, remoteJwks(policy.jwksUrl, env), {
       algorithms: ['EdDSA'],
       issuer: policy.issuer,
       audience: policy.audience,
