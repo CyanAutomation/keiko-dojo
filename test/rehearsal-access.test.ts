@@ -10,6 +10,28 @@ const env = {
 };
 
 describe('rehearsal JWKS access', () => {
+  it('strips credential headers from a Request sent to an unapproved origin', async () => {
+    const send = vi.fn(async () => new Response('{}')) as unknown as typeof fetch;
+    const input = new Request('https://other.example.workers.dev/api/auth/jwks', {
+      method: 'POST',
+      body: 'test-body',
+      headers: {
+        'cf-access-client-id': 'incoming-id',
+        'cf-access-client-secret': 'incoming-secret',
+        'x-test': 'preserved',
+      },
+    });
+
+    await rehearsalJwksFetch(input, undefined, env, send);
+    const [request, options] = vi.mocked(send).mock.calls[0];
+    const effective = new Request(request, options);
+    expect(effective.headers.has('cf-access-client-id')).toBe(false);
+    expect(effective.headers.has('cf-access-client-secret')).toBe(false);
+    expect(effective.headers.get('x-test')).toBe('preserved');
+    expect(effective.method).toBe('POST');
+    expect(await effective.text()).toBe('test-body');
+  });
+
   it('sends service credentials only to the exact isolated JWKS URL', async () => {
     const send = vi.fn(async () => new Response('{}')) as unknown as typeof fetch;
     await rehearsalJwksFetch(`${origin}/api/auth/jwks`, {}, env, send);
