@@ -109,6 +109,7 @@ it('correlates the Worker response with the sanitized history diagnostic', async
   const response = await worker.fetch(request(token), env as Env);
   const correlation = response.headers.get('X-Request-Id');
   expect(response.status).toBe(503);
+  expect(correlation).not.toBeNull();
   expect(correlation).toMatch(/^[a-f0-9-]{36}$/);
   expect(await response.json()).toMatchObject({ requestId: correlation, error: { code: 'authentication_unavailable' } });
   expect(warn).toHaveBeenCalledWith({ event: 'rehearsal_auth_unavailable', reason: 'configuration', ray, requestId: correlation });
