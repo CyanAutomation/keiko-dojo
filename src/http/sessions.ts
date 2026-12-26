@@ -441,7 +441,7 @@ export async function handleSessionsRequest(
 
   try {
     const scope = method === 'GET' ? 'sessions:read' : 'sessions:write';
-    const { userId } = await authenticateRequest(request, env, scope);
+    const { userId } = await authenticateRequest(request, env, scope, requestId);
     return isCollection
       ? handleCollectionRequest(request, url, userId, service, requestId)
       : handleItemRequest(request, url, userId, service, requestId);
