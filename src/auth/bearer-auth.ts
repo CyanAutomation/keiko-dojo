@@ -7,7 +7,8 @@ import {
   type JWTPayload,
   type RemoteJWKSetOptions,
 } from 'jose';
-import { rehearsalJwksFetch, type RehearsalAccess } from './rehearsal-access';
+import { rehearsalJwksFetch, RehearsalAccessConfigurationError, type RehearsalAccess } from './rehearsal-access';
+import { reportRehearsalAuthUnavailable, type RehearsalAuthDiagnostics } from './rehearsal-auth-diagnostics';
 
 type RequiredScope =
   | 'sessions:read'
@@ -18,9 +19,10 @@ type RequiredScope =
   | 'github:write';
 type AuthenticatedUser = { userId: string };
 type AuthFailureKind = 'unauthorized' | 'forbidden' | 'unavailable' | 'rate_limited';
+type AuthUnavailableReason = 'configuration' | 'jwks' | 'rate_limiter';
 
 export class AuthFailure extends Error {
-  constructor(readonly kind: AuthFailureKind, message: string) {
+  constructor(readonly kind: AuthFailureKind, message: string, readonly diagnosticReason?: AuthUnavailableReason) {
     super(message);
     this.name = 'AuthFailure';
   }
@@ -53,7 +55,7 @@ class JwksFetchFailure extends Error {
 function readRequiredConfig(value: string | undefined): string {
   const normalized = value?.trim();
   if (!normalized) {
-    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+    throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
   }
   return normalized;
 }
@@ -71,13 +73,13 @@ function remoteJwks(urlText: string, env: AuthConfiguration) {
   try {
     url = new URL(urlText);
   } catch {
-    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+    throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
   }
   const isLocalHttp =
     url.protocol === 'http:' &&
     (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
   if (url.protocol !== 'https:' && !isLocalHttp) {
-    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+    throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
   }
 
   const options: RemoteJWKSetOptions = {
@@ -85,7 +87,10 @@ function remoteJwks(urlText: string, env: AuthConfiguration) {
     [customFetch]: async (url, requestOptions) => {
       try {
         return await rehearsalJwksFetch(url, requestOptions, env);
-      } catch {
+      } catch (error) {
+        if (error instanceof RehearsalAccessConfigurationError) {
+          throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
+        }
         throw new JwksFetchFailure();
       }
     },
@@ -167,10 +172,10 @@ function pilotPolicy(env: AuthConfiguration): IssuerPolicy | null {
   const canonicalId = env.AUTH_PILOT_CANONICAL_ID?.trim();
   if (!hasPilotSetting(issuer, jwksUrl, canonicalId)) return null;
   if (!issuer || !jwksUrl || !canonicalId) {
-    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+    throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
   }
   if (!isValidPilotPolicy(issuer, jwksUrl, canonicalId, env.ENVIRONMENT)) {
-    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+    throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
   }
   return { issuer, jwksUrl, audience: 'keiko-dojo-api', kind: 'pilot', canonicalId };
 }
@@ -212,7 +217,7 @@ function issuerPolicy(token: string, env: AuthConfiguration): IssuerPolicy {
     kind: 'legacy',
   };
   if (legacy.audience !== 'keiko-dojo-api') {
-    throw new AuthFailure('unavailable', 'Authentication is unavailable');
+    throw new AuthFailure('unavailable', 'Authentication is unavailable', 'configuration');
   }
   let tokenIssuer: unknown;
   try {
@@ -284,16 +289,24 @@ export async function authenticateRequest(
     AUTH_PILOT_ISSUER?: string;
     AUTH_PILOT_JWKS_URL?: string;
     AUTH_PILOT_CANONICAL_ID?: string;
-  },
-  requiredScope: RequiredScope
+  } & RehearsalAuthDiagnostics,
+  requiredScope: RequiredScope,
+  requestId?: string
 ): Promise<AuthenticatedUser> {
-  const token = readBearerToken(request);
-  const policy = issuerPolicy(token, env);
-  const payload = await verifyAccessToken(token, policy, env);
-  const principal = validatePayload(payload, requiredScope, policy, env.AUTH_PILOT_CANONICAL_ID);
-  if (isLocalEnvironment(env.ENVIRONMENT)) return principal;
-  await enforceRateLimit(principal.userId, limiterForScope(requiredScope, env));
-  return principal;
+  try {
+    const token = readBearerToken(request);
+    const policy = issuerPolicy(token, env);
+    const payload = await verifyAccessToken(token, policy, env);
+    const principal = validatePayload(payload, requiredScope, policy, env.AUTH_PILOT_CANONICAL_ID);
+    if (isLocalEnvironment(env.ENVIRONMENT)) return principal;
+    await enforceRateLimit(principal.userId, limiterForScope(requiredScope, env));
+    return principal;
+  } catch (error) {
+    if (error instanceof AuthFailure && error.kind === 'unavailable' && error.diagnosticReason) {
+      reportRehearsalAuthUnavailable(request, env, error.diagnosticReason, requestId);
+    }
+    throw error;
+  }
 }
 
 function readBearerToken(request: Request): string {
@@ -322,7 +335,7 @@ async function verifyAccessToken(
   } catch (error) {
     if (error instanceof AuthFailure) throw error;
     if (isJwksUnavailable(error)) {
-      throw new AuthFailure('unavailable', 'Authentication service unavailable');
+      throw new AuthFailure('unavailable', 'Authentication service unavailable', 'jwks');
     }
     throw new AuthFailure('unauthorized', 'Invalid access token');
   }
@@ -351,6 +364,6 @@ async function enforceRateLimit(userId: string, limiter: RateLimit): Promise<voi
     }
   } catch (error) {
     if (error instanceof AuthFailure) throw error;
-    throw new AuthFailure('unavailable', 'Rate limiting is unavailable');
+    throw new AuthFailure('unavailable', 'Rate limiting is unavailable', 'rate_limiter');
   }
 }

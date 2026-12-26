@@ -5,6 +5,13 @@ export type RehearsalAccess = {
   MATPORT_REHEARSAL_ACCESS_EXPIRES_AT?: string;
 };
 
+export class RehearsalAccessConfigurationError extends Error {
+  constructor() {
+    super('Rehearsal service access is unavailable');
+    this.name = 'RehearsalAccessConfigurationError';
+  }
+}
+
 const isolatedAuthWorker = /^matport-gate-(?:identity|legacy)-20261224\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/;
 
 function validOrigin(origin: string): boolean {
@@ -23,7 +30,7 @@ function accessConfig(env: RehearsalAccess) {
   const remaining = Date.parse(expires ?? '') - Date.now();
   const allowed = (origins ?? '').split(',').map((origin) => origin.trim());
   if (!id || !secret || !Number.isFinite(remaining) || remaining <= 0 || remaining > 30 * 60_000 ||
-      !allowed.every(validOrigin)) throw new Error('Rehearsal service access is unavailable');
+      !allowed.every(validOrigin)) throw new RehearsalAccessConfigurationError();
   return { id, secret, allowed };
 }
 
