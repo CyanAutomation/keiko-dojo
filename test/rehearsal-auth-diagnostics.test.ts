@@ -126,3 +126,22 @@ it('does not log successful authentication, forbidden scopes or rate limits', as
     'sessions:read', requestId)).rejects.toMatchObject({ kind: 'rate_limited' });
   expect(warn).not.toHaveBeenCalled();
 });
+
+it('limits fresh history diagnostics to the exact configured Keiko run and account', async () => {
+  const { privateKey } = await createTestAuthKeys();
+  const token = await createTestToken(privateKey, id, { issuer: identity, scope: 'sessions:read' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const host = 'https://matport-gate-keiko-20261228-1205.scheimann.workers.dev';
+  const env = config({ AUTH_PILOT_JWKS_URL: 'https://wrong.example.test/api/auth/jwks',
+    MATPORT_REHEARSAL_RUN_ID: '20261228-1205', MATPORT_REHEARSAL_WORKERS_SUBDOMAIN: 'scheimann' });
+  await expect(authenticateRequest(request(token, host + '/v1/sessions'), env, 'sessions:read', requestId))
+    .rejects.toMatchObject({ kind: 'unavailable' });
+  expect(warn).toHaveBeenCalledWith({ event: 'rehearsal_auth_unavailable', reason: 'configuration', ray, requestId });
+  warn.mockClear();
+  for (const wrong of [host.replace('1205', '1206'), host.replace('scheimann', 'other'),
+    host.replace('-keiko-', '-identity-'), host + '.attacker.test']) {
+    await expect(authenticateRequest(request(token, wrong + '/v1/sessions'), env, 'sessions:read', requestId))
+      .rejects.toMatchObject({ kind: 'unavailable' });
+  }
+  expect(warn).not.toHaveBeenCalled();
+});
