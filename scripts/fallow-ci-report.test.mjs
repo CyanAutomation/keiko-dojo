@@ -33,7 +33,7 @@ test('captured Fallow v3 and v4 reports validate only against their exact versio
   for (const name of ['fallow-v3-audit.json', 'fallow-v4-audit.json']) {
     const fixture = realFixture(name);
     const result = classifyAudit(fixture.report, fixture.process_status, fixture.expected_base_sha,
-      fixture.expected_head_sha, fixture.expected_version, 'enabled');
+      fixture.expected_head_sha, fixture.expected_version);
     assert.equal(result.label, 'Clean', name);
     assert.equal(result.exit, 0, name);
     assert.equal(result.report.version, fixture.expected_version, name);
@@ -43,7 +43,7 @@ test('captured Fallow v3 and v4 reports validate only against their exact versio
 test('v4 keeps measured zero counts distinct from unmeasured architecture checks', () => {
   const fixture = realFixture('fallow-v4-audit.json');
   const result = classifyAudit(fixture.report, fixture.process_status, fixture.expected_base_sha,
-    fixture.expected_head_sha, '4.0.1', 'enabled');
+    fixture.expected_head_sha, '4.0.1');
   assert.equal(result.exit, 0);
   assert.match(summarize(result), /Dead code \| 0 \| 0/);
   assert.match(summarize(result), /Complexity \| 0 \| 0/);
@@ -121,14 +121,14 @@ test('v4 rejects version, protocol, schema, detail, diagnostics and exit-code mi
     const report = structuredClone(fixture.report);
     mutate(report);
     assert.doesNotThrow(() => classifyAudit(report, fixture.process_status, fixture.expected_base_sha,
-      fixture.expected_head_sha, '4.0.1', 'enabled'));
+      fixture.expected_head_sha, '4.0.1'));
     const result = classifyAudit(report, fixture.process_status, fixture.expected_base_sha,
-      fixture.expected_head_sha, '4.0.1', 'enabled');
+      fixture.expected_head_sha, '4.0.1');
     assert.equal(result.label, 'Audit execution error');
     assert.equal(result.exit, 2);
   }
   const exitMismatch = classifyAudit(fixture.report, 1, fixture.expected_base_sha,
-    fixture.expected_head_sha, '4.0.1', 'enabled');
+    fixture.expected_head_sha, '4.0.1');
   assert.equal(exitMismatch.exit, 2);
 });
 
@@ -208,14 +208,14 @@ test('missing or malformed diagnostic arrays fail closed without throwing', () =
   const v4 = structuredClone(realFixture('fallow-v4-audit.json'));
   delete v4.report.workspace_diagnostics;
   assert.doesNotThrow(() => classifyAudit(v4.report, v4.process_status, v4.expected_base_sha,
-    v4.expected_head_sha, '4.0.1', 'enabled'));
+    v4.expected_head_sha, '4.0.1'));
   assert.equal(classifyAudit(v4.report, v4.process_status, v4.expected_base_sha,
-    v4.expected_head_sha, '4.0.1', 'enabled').exit, 2);
+    v4.expected_head_sha, '4.0.1').exit, 2);
 
   const degraded = structuredClone(realFixture('fallow-v4-audit.json'));
   degraded.report.workspace_diagnostics.push({ kind: 'partial-parse', degrades_analysis: true });
   assert.equal(classifyAudit(degraded.report, degraded.process_status, degraded.expected_base_sha,
-    degraded.expected_head_sha, '4.0.1', 'enabled').exit, 2);
+    degraded.expected_head_sha, '4.0.1').exit, 2);
 });
 
 test('CLI keeps verdict on summary write failure and isolates raw JSON from workflow commands', () => {
