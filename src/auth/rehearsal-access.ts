@@ -1,4 +1,6 @@
-export type RehearsalAccess = {
+import { isRehearsalWorkerOrigin, type RehearsalWorkerScope } from './rehearsal-worker-origin';
+
+export type RehearsalAccess = RehearsalWorkerScope & {
   MATPORT_REHEARSAL_ACCESS_ORIGINS?: string;
   MATPORT_REHEARSAL_ACCESS_CLIENT_ID?: string;
   MATPORT_REHEARSAL_ACCESS_CLIENT_SECRET?: string;
@@ -12,15 +14,6 @@ export class RehearsalAccessConfigurationError extends Error {
   }
 }
 
-const isolatedAuthWorker = /^matport-gate-(?:identity|legacy)-20261224\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/;
-
-function validOrigin(origin: string): boolean {
-  try {
-    const url = new URL(origin);
-    return url.origin === origin && url.protocol === 'https:' && isolatedAuthWorker.test(url.hostname);
-  } catch { return false; }
-}
-
 function accessConfig(env: RehearsalAccess) {
   const origins = env.MATPORT_REHEARSAL_ACCESS_ORIGINS?.trim();
   const id = env.MATPORT_REHEARSAL_ACCESS_CLIENT_ID?.trim();
@@ -30,7 +23,9 @@ function accessConfig(env: RehearsalAccess) {
   const remaining = Date.parse(expires ?? '') - Date.now();
   const allowed = (origins ?? '').split(',').map((origin) => origin.trim());
   if (!id || !secret || !Number.isFinite(remaining) || remaining <= 0 || remaining > 30 * 60_000 ||
-      !allowed.every(validOrigin)) throw new RehearsalAccessConfigurationError();
+      !allowed.every((origin) => isRehearsalWorkerOrigin(origin, ['identity', 'legacy'], env))) {
+    throw new RehearsalAccessConfigurationError();
+  }
   return { id, secret, allowed };
 }
 

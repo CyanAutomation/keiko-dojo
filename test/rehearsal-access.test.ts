@@ -46,3 +46,22 @@ describe('rehearsal JWKS access', () => {
     }, send)).rejects.toThrow();
   });
 });
+
+it('pins fresh JWKS access to the configured run and Workers account', async () => {
+  const fresh = 'https://matport-gate-identity-20261228-1205.scheimann.workers.dev';
+  const scoped = { ...env, MATPORT_REHEARSAL_ACCESS_ORIGINS: fresh,
+    MATPORT_REHEARSAL_RUN_ID: '20261228-1205', MATPORT_REHEARSAL_WORKERS_SUBDOMAIN: 'scheimann' };
+  const send = vi.fn(async () => new Response('{}')) as unknown as typeof fetch;
+  await rehearsalJwksFetch(fresh + '/api/auth/jwks', {}, scoped, send);
+  expect(new Headers(vi.mocked(send).mock.calls[0][1]?.headers).get('cf-access-client-secret')).toBe('test-secret');
+  for (const invalid of [fresh.replace('1205', '1206'), fresh.replace('scheimann', 'other'),
+    fresh.replace('-identity-', '-data-'), 'https://production.example.test']) {
+    await expect(rehearsalJwksFetch(invalid + '/api/auth/jwks', {}, {
+      ...scoped, MATPORT_REHEARSAL_ACCESS_ORIGINS: invalid,
+    }, send)).rejects.toThrow();
+  }
+  await expect(rehearsalJwksFetch(fresh + '/api/auth/jwks', {}, {
+    ...scoped, MATPORT_REHEARSAL_WORKERS_SUBDOMAIN: '',
+  }, send)).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(1);
+});

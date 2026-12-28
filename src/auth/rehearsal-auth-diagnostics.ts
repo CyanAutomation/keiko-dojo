@@ -1,4 +1,6 @@
-export type RehearsalAuthDiagnostics = {
+import { isRehearsalWorkerOrigin, type RehearsalWorkerScope } from './rehearsal-worker-origin';
+
+export type RehearsalAuthDiagnostics = RehearsalWorkerScope & {
   ENVIRONMENT?: string;
   MATPORT_REHEARSAL_AUTH_DIAGNOSTICS?: string;
   MATPORT_REHEARSAL_AUTH_DIAGNOSTICS_EXPIRES_AT?: string;
@@ -18,7 +20,7 @@ export function reportRehearsalAuthUnavailable(
   const url = new URL(request.url);
   const remaining = Date.parse(env.MATPORT_REHEARSAL_AUTH_DIAGNOSTICS_EXPIRES_AT ?? '') - Date.now();
   if (url.protocol !== 'https:' || url.port || url.pathname !== '/v1/sessions' ||
-      !/^matport-gate-keiko-20261224\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/.test(url.hostname) ||
+      !isRehearsalWorkerOrigin(url.origin, ['keiko'], env) ||
       !Number.isFinite(remaining) || remaining <= 0 || remaining > 30 * 60_000) return;
 
   const ray = request.headers.get('cf-ray');
