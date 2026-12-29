@@ -1,6 +1,6 @@
 # Keiko Dojo
 
-[![CI](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/ci.yml)
+[![CI](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/ci.yml) [![Workflow Quality](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/workflow-quality.yml/badge.svg)](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/workflow-quality.yml) [![CodeQL](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/codeql.yml/badge.svg)](https://github.com/CyanAutomation/keiko-dojo/actions/workflows/codeql.yml)
 
 Keiko Dojo is the shared API and domain service for MatMetrics and related
 training applications. It provides authenticated, user-scoped Judo session CRUD
